@@ -20,9 +20,10 @@ from epick_ros2.protocol import Settings
 
 
 class EpickGui:
-    def __init__(self, root: tk.Tk, node: Node) -> None:
+    def __init__(self, root: tk.Tk, node: Node, manual: bool = True) -> None:
         self.root = root
         self.node = node
+        self.manual = manual
         self.connected = False
         self.recording = False
         self.busy = False
@@ -34,6 +35,8 @@ class EpickGui:
         self.last_sample = None
         self.samples = deque(maxlen=12000)
         self.buttons = []
+        self.manual_buttons = []
+        self.manual_widgets = []
         self.variables = {}
         self.clients = {name: node.create_client(Trigger, f"/epick/{name}") for name in (
             "connect", "disconnect", "activate", "grip", "release", "hold",
@@ -85,8 +88,8 @@ class EpickGui:
         ttk.Label(outer, text="Robotiq ePick", style="Heading.TLabel").grid(
             row=0, column=0, sticky="w")
         ttk.Label(
-            outer, text="Close the Windows app before connecting. Connect reads status only; "
-            "Activate enables the device without starting the pump.",
+            outer, text="Close the Windows app before connecting. Connect verifies status and "
+            "activates the device; Grip starts the pump.",
             style="Muted.TLabel",
         ).grid(row=1, column=0, sticky="w", pady=(0, 8))
         connection = ttk.LabelFrame(outer, text="1  Connection & activation", padding=8)
@@ -100,26 +103,28 @@ class EpickGui:
             self.variables[name] = tk.StringVar(value=default)
             ttk.Label(connection, text=label).grid(row=0, column=column, sticky="w", padx=4)
             if name == "device":
-                self.port_selector = ttk.Combobox(
-                    connection, textvariable=self.variables[name], values=("auto",), width=width)
+                self.port_selector = self._manual_widget(ttk.Combobox(
+                    connection, textvariable=self.variables[name], values=("auto",), width=width))
                 self.port_selector.grid(row=1, column=column, padx=4, sticky="ew")
             else:
-                ttk.Entry(connection, textvariable=self.variables[name], width=width).grid(
+                self._manual_widget(ttk.Entry(
+                    connection, textvariable=self.variables[name], width=width)).grid(
                     row=1, column=column, padx=4, sticky="w")
-        self._button(connection, "Connect", lambda: self._apply("connect", connection=True)).grid(
+        self._button(connection, "Connect", lambda: self._apply("connect", connection=True),
+                     manual_only=True).grid(
             row=1, column=3, padx=4)
-        self._button(connection, "Disconnect", lambda: self._call("disconnect")).grid(
+        self._button(connection, "Disconnect", lambda: self._call("disconnect"),
+                     manual_only=True).grid(
             row=1, column=4, padx=4)
-        self._button(connection, "Refresh ports", lambda: self._call("refresh_ports")).grid(
+        self._button(connection, "Refresh ports", lambda: self._call("refresh_ports"),
+                     manual_only=True).grid(
             row=1, column=5, padx=4)
-        self._button(connection, "Activate", lambda: self._apply("activate")).grid(
-            row=1, column=6, padx=4)
         self.connection_text = tk.StringVar(value="Waiting for ROS backend...")
         ttk.Label(connection, textvariable=self.connection_text, style="Reading.TLabel").grid(
-            row=2, column=0, columnspan=7, sticky="w", pady=(8, 0))
+            row=2, column=0, columnspan=6, sticky="w", pady=(8, 0))
         self.port_text = tk.StringVar(value="Detecting serial adapters...")
         ttk.Label(connection, textvariable=self.port_text, wraplength=1000,
-                  style="Muted.TLabel").grid(row=3, column=0, columnspan=7, sticky="w")
+                  style="Muted.TLabel").grid(row=3, column=0, columnspan=6, sticky="w")
         workspace = ttk.Frame(outer)
         workspace.grid(row=3, column=0, sticky="nsew", pady=8)
         workspace.columnconfigure(1, weight=1)
@@ -129,8 +134,9 @@ class EpickGui:
         controls.columnconfigure(0, weight=1)
         self.variables["advanced_mode"] = tk.BooleanVar(value=True)
         self.variables["continuous_grip"] = tk.BooleanVar(value=False)
-        ttk.Checkbutton(controls, text="Advanced mode",
-                        variable=self.variables["advanced_mode"]).grid(row=0, column=0, sticky="w")
+        self._manual_widget(ttk.Checkbutton(
+            controls, text="Advanced mode",
+            variable=self.variables["advanced_mode"])).grid(row=0, column=0, sticky="w")
         ttk.Label(controls, text="Unchecked: device-managed automatic mode.",
                   style="Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(0, 4))
         grip_settings = ttk.LabelFrame(controls, text="Grip", padding=6)
@@ -150,13 +156,14 @@ class EpickGui:
             default = 100 + defaults["release_pressure"] if name == "release_pressure_raw" else defaults[name]
             self.variables[name] = tk.StringVar(value=str(default))
             ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=1)
-            ttk.Spinbox(
+            self._manual_widget(ttk.Spinbox(
                 parent, from_=lower, to=upper,
                 increment=0.1 if name in {"grip_timeout", "release_delay"} else 1,
                 textvariable=self.variables[name], width=7,
-            ).grid(row=row, column=1, sticky="e", pady=1)
-        ttk.Checkbutton(grip_settings, text="Continuous grip (pump always ON)",
-                        variable=self.variables["continuous_grip"]).grid(
+            )).grid(row=row, column=1, sticky="e", pady=1)
+        self._manual_widget(ttk.Checkbutton(
+            grip_settings, text="Continuous grip (pump always ON)",
+            variable=self.variables["continuous_grip"])).grid(
                             row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
         ttk.Label(grip_settings, text="Max 100 = continuous pump; device max ~78%.\n"
                   "Timeout 0 = no timeout.", style="Muted.TLabel").grid(
@@ -165,7 +172,8 @@ class EpickGui:
                   "ePick cannot generate positive blow-off.\n"
                   "Time is the delay after reaching ambient.",
                   style="Muted.TLabel").grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self._button(controls, "Apply settings", lambda: self._apply()).grid(
+        self._button(controls, "Apply settings", lambda: self._apply(),
+                     manual_only=True).grid(
             row=4, column=0, sticky="ew", pady=(6, 0))
         ttk.Label(controls, text="Saves defaults only; no movement.",
                   style="Muted.TLabel").grid(row=5, column=0, sticky="w", pady=(4, 0))
@@ -194,7 +202,8 @@ class EpickGui:
             ("Grip", "grip"), ("Release", "release"),
         )):
             actions.columnconfigure(column, weight=1)
-            button = self._button(actions, text, lambda a=action: self._apply(a))
+            button = self._button(
+                actions, text, lambda a=action: self._apply(a), manual_only=True)
             if action == "grip":
                 button.configure(style="Primary.TButton")
             button.grid(row=0, column=column, sticky="ew", padx=3)
@@ -224,10 +233,22 @@ class EpickGui:
         self.message = tk.StringVar(value="Waiting for /epick_driver. No serial port is opened by this GUI.")
         ttk.Label(outer, textvariable=self.message, wraplength=1020).grid(
             row=5, column=0, sticky="w", pady=(6, 0))
+        if not self.manual:
+            for widget in self.manual_widgets:
+                widget.configure(state="disabled")
+            for button in self.manual_buttons:
+                button.configure(state="disabled")
+            self.message.set("Monitor-only mode (manual=false). The upper-level ROS policy owns gripper control.")
 
-    def _button(self, parent, text, command):
+    def _manual_widget(self, widget):
+        self.manual_widgets.append(widget)
+        return widget
+
+    def _button(self, parent, text, command, manual_only=False):
         button = ttk.Button(parent, text=text, command=command)
         self.buttons.append(button)
+        if manual_only:
+            self.manual_buttons.append(button)
         return button
 
     def _browse(self) -> None:
@@ -294,7 +315,12 @@ class EpickGui:
                 elif name in parameters:
                     variable.set(parameters[name])
             self.initialized = True
-            self.message.set("Backend ready. Connect to read status, then Activate explicitly.")
+            if self.manual:
+                self.message.set("Backend ready. Connect verifies status and activates; "
+                                 "Grip starts the pump.")
+            else:
+                self.message.set(
+                    "Monitor-only mode (manual=false). The upper-level ROS policy owns gripper control.")
 
     def _recording(self, message: String) -> None:
         data = json.loads(message.data)
@@ -308,17 +334,21 @@ class EpickGui:
         for status in message.status:
             if status.name == "epick_driver" and status.level >= DiagnosticStatus.WARN:
                 hint = (" - grip timed out before reaching vacuum. Check the suction seal "
-                        "and timeout, then retry Grip; Activate does not start the pump."
+                        "and timeout, then retry Grip."
                         if status.message == "Grip timeout" else "")
                 self.message.set(status.message + hint)
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         for button in self.buttons:
-            button.configure(state="disabled" if busy else "normal")
+            disabled = busy or (not self.manual and button in self.manual_buttons)
+            button.configure(state="disabled" if disabled else "normal")
 
     def _apply(self, action=None, connection=False, recording=False) -> None:
         if self.busy:
+            return
+        if not self.manual and not recording:
+            self.message.set("Monitor-only mode; gripper controls are owned by the upper-level ROS policy.")
             return
         if not self.parameters.services_are_ready():
             self.message.set("ROS backend unavailable. Launch epick.launch.py first.")
@@ -375,6 +405,9 @@ class EpickGui:
 
     def _call(self, action: str) -> None:
         if self.busy:
+            return
+        if not self.manual and action not in {"start_recording", "stop_recording"}:
+            self.message.set("Monitor-only mode; gripper controls are owned by the upper-level ROS policy.")
             return
         client = self.clients[action]
         if not client.service_is_ready():
@@ -488,10 +521,11 @@ class EpickGui:
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = Node("epick_gui")
+    node.declare_parameter("manual", True)
     root = None
     try:
         root = tk.Tk()
-        EpickGui(root, node)
+        EpickGui(root, node, manual=node.get_parameter("manual").value)
         root.mainloop()
     except KeyboardInterrupt:
         if root is not None:

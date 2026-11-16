@@ -78,9 +78,11 @@ def test_ros_control_and_real_recording(backend, device):
     assert not call(node, executor, "grip").success
     assert call(node, executor, "start_recording").success
     assert not call(node, executor, "start_recording").success
-    assert call(node, executor, "connect").success
-    assert device.writes == []  # connect must never activate the gripper
     assert not call(node, executor, "grip").success
+    assert call(node, executor, "connect").success
+    assert device.writes == [driver._settings().command("reset"),
+                             driver._settings().command("activate")]
+    assert driver._last_state["ready"]
     assert call(node, executor, "activate").success
     assert device.writes[:2] == [driver._settings().command("reset"),
                                 driver._settings().command("activate")]
@@ -241,7 +243,8 @@ def test_auto_connection_rediscovers_adapter(backend, device, monkeypatch, tmp_p
     assert device.requests == []  # discovery must not touch the serial port
     assert call(node, executor, "connect").success
     assert driver._resolved_device == device.device
-    assert device.writes == []
+    assert device.writes == [driver._settings().command("reset"),
+                             driver._settings().command("activate")]
     assert call(node, executor, "disconnect").success
     renamed = tmp_path / "renumbered-port"
     renamed.symlink_to(device.device)
@@ -249,7 +252,8 @@ def test_auto_connection_rediscovers_adapter(backend, device, monkeypatch, tmp_p
     assert call(node, executor, "connect").success
     assert driver._resolved_device == str(renamed)
     assert driver.get_parameter("device").value == "auto"
-    assert device.writes == []
+    assert device.writes == [driver._settings().command("reset"),
+                             driver._settings().command("activate")]
 
 
 def test_grip_retry_waits_for_stop_confirmation(backend, device, monkeypatch):
@@ -340,6 +344,41 @@ def test_gui_suction_flag_threshold_and_freshness(ros_context):
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display")
+def test_gui_monitor_only_mode(ros_context):
+    import tkinter as tk
+    from epick_ros2.gui import EpickGui
+    from epick_ros2.protocol import decode_status
+
+    node = Node("epick_test_monitor_only_gui")
+    root = tk.Tk()
+    root.withdraw()
+    gui = EpickGui(root, node, manual=False)
+
+    try:
+        disabled = {"Connect", "Disconnect", "Refresh ports", "Apply settings",
+                    "Grip", "Release"}
+        for button in gui.buttons:
+            assert button.instate(["disabled"]) == (button.cget("text") in disabled)
+        assert all(widget.instate(["disabled"]) for widget in gui.manual_widgets)
+        gui._set_busy(True)
+        gui._set_busy(False)
+        assert all(button.instate(["disabled"]) for button in gui.manual_buttons)
+
+        gui._state(String(data=json.dumps(
+            decode_status(bytes([0x31, 0, 0, 0, 26] + [0] * 11)))))
+        assert gui.samples
+        assert gui.suction_flag.cget("style") == "SuctionMet.TLabel"
+
+        gui._call("grip")
+        assert "Monitor-only mode" in gui.message.get()
+        gui._apply("release")
+        assert "Monitor-only mode" in gui.message.get()
+    finally:
+        gui._finish_close()
+        node.destroy_node()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires a graphical display")
 def test_gui_controls_plot_and_recording(backend, device, monkeypatch):
     import tkinter as tk
     from epick_ros2 import driver as driver_module
@@ -392,6 +431,7 @@ def test_gui_controls_plot_and_recording(backend, device, monkeypatch):
             assert gui.canvas.winfo_height() >= 180
         assert next(button for button in gui.buttons
                     if button.cget("text") == "Grip").cget("style") == "Primary.TButton"
+        assert not any(button.cget("text") == "Activate" for button in gui.buttons)
         assert gui.variables["device"].get() == "auto"
         pump_until(lambda: device.device in gui.port_text.get())
         assert device.device in gui.port_selector.cget("values")
@@ -399,8 +439,8 @@ def test_gui_controls_plot_and_recording(backend, device, monkeypatch):
         assert device.requests == []
         click("Connect")
         pump_until(lambda: gui.connected)
-        assert device.writes == []
-        click("Activate")
+        assert device.writes == [driver._settings().command("reset"),
+                                 driver._settings().command("activate")]
         click("Start recording")
         pump_until(lambda: gui.recording)
         click("Grip")

@@ -3,9 +3,9 @@ from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def launch_driver(context):
@@ -28,8 +28,10 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            DeclareLaunchArgument("gui", default_value="true",
-                                  description="Open the ePick operator GUI"),
+            DeclareLaunchArgument(
+                "manual", default_value="true",
+                description="Enable GUI controls; false leaves the GUI in monitor-only mode",
+            ),
             DeclareLaunchArgument("config", default_value=str(parameters_file),
                                   description="Driver parameter YAML file"),
             DeclareLaunchArgument("device", default_value="",
@@ -40,7 +42,9 @@ def generate_launch_description():
                 executable="epick_gui",
                 name="epick_gui",
                 output="screen",
-                condition=IfCondition(LaunchConfiguration("gui")),
+                parameters=[{
+                    "manual": ParameterValue(LaunchConfiguration("manual"), value_type=bool),
+                }],
             ),
         ]
     )

@@ -260,16 +260,18 @@ class EpickDriver(Node):
             )
             try:
                 self._client.connect()
+                self._resolved_device = device
+                activation_message = self._perform("activate")
                 state = self._read_state()
             except (ModbusError, OSError):
                 self._disconnect()
                 raise
-            self._resolved_device = device
             self._publish_connected(True)
             self._discover()
             self._publish_state(state)
-            self._report("Connected; no command sent")
-            return f"Connected to {device}; verified ePick status; use Activate before grip/release"
+            self._report(f"Connected and activated: {activation_message}")
+            return (f"Connected to {device}; verified ePick status; {activation_message}; "
+                    "monitor telemetry for Ready before grip/release")
         if action == "disconnect":
             self._disconnect()
             return "Disconnected; no release command sent"
