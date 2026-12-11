@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+from pathlib import Path
 import time
 
 import pytest
@@ -11,6 +12,7 @@ from rclpy.parameter import Parameter
 from rclpy.parameter_client import AsyncParameterClient
 from std_srvs.srv import Trigger
 from rclpy.serialization import deserialize_message
+from rosidl_runtime_py.utilities import get_message
 from std_msgs.msg import Bool, Float64, String
 import rosbag2_py
 
@@ -70,6 +72,56 @@ def read_bag(path):
     while reader.has_next():
         messages.append(reader.read_next())
     return messages
+
+
+def test_dvrk_data_configuration_receives_epick_topics(backend):
+    driver, node, executor = backend
+    config_path = Path(__file__).resolve().parents[1] / "config" / "dvrk_data_epick.json"
+    config = json.loads(config_path.read_text())
+    assert config["type"] == "dvrk_data:record@1.0.0"
+    topics = config["ros_topics"]
+    assert len({topic["name"] for topic in topics}) == len(topics)
+    assert {topic["name"] for topic in topics} == {
+        "/epick/state", "/epick/commands", "/epick/settings", "/epick/connected",
+        "/epick/vacuum_pressure", "/epick/status",
+    }
+    assert all(topic["continuous"] for topic in topics)
+    received = {topic["name"]: [] for topic in topics}
+    subscriptions = [
+        node.create_subscription(
+            get_message(driver._types[topic["name"]]), topic["name"],
+            lambda message, name=topic["name"]: received[name].append(message), 10,
+        )
+        for topic in topics
+    ]
+    try:
+        deadline = time.monotonic() + 5
+        while (any(driver._topic_publishers[name].get_subscription_count() == 0
+                   for name in received) and time.monotonic() < deadline):
+            executor.spin_once(timeout_sec=0.1)
+        assert all(driver._topic_publishers[name].get_subscription_count() > 0
+                   for name in received)
+        assert driver.set_parameters_atomically([Parameter("max_vacuum", value=75)]).successful
+        assert call(node, executor, "connect").success
+        assert call(node, executor, "grip").success
+        driver._poll()
+        deadline = time.monotonic() + 5
+        while ((any(not messages for messages in received.values())
+                or not any(json.loads(message.data)["action"] == "grip"
+                           for message in received["/epick/commands"])
+                or not any(json.loads(message.data)["vacuum_percent"] == 75
+                           for message in received["/epick/state"]))
+               and time.monotonic() < deadline):
+            executor.spin_once(timeout_sec=0.1)
+        assert all(received.values())
+        states = [json.loads(message.data) for message in received["/epick/state"]]
+        assert any(state["vacuum_percent"] == 75 and state["pressure_kpa"] == -75
+                   and state["settings"]["max_vacuum"] == 75 for state in states)
+        commands = [json.loads(message.data) for message in received["/epick/commands"]]
+        assert any(command["action"] == "grip" and command["success"] for command in commands)
+    finally:
+        for subscription in subscriptions:
+            node.destroy_subscription(subscription)
 
 
 def test_ros_control_and_real_recording(backend, device):

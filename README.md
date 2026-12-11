@@ -1,11 +1,15 @@
 # ePick ROS 2
 
-ROS 2 Jazzy driver and operator GUI for controlling and recording a Robotiq ePick
-vacuum gripper over Modbus RTU.
+ROS 2 Jazzy driver and operator GUI for a Robotiq ePick vacuum gripper.
 
 ## Build
 
-From the workspace root:
+Connect the gripper through a USB-to-RS-485 adapter. In WSL2, attach the adapter
+with USB/IP first; a Windows COM port is not automatically available in Linux.
+The default serial settings are auto-detected port, 115200 baud, 8N1, and slave
+ID 9. See [epick.yaml](epick_ros2/config/epick.yaml) for configuration.
+
+From this workspace:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -14,128 +18,90 @@ colcon build --packages-select epick_ros2
 source install/setup.bash
 ```
 
-## Run
+## Integrate with a dVRK system
 
-Launch the driver and GUI:
+The ePick driver owns the serial port. The rest of the system controls it
+through ROS services and records its topics with
+[dvrk_data](https://github.com/jhu-dvrk/dvrk_data).
 
-```bash
-ros2 launch epick_ros2 epick.launch.py
-```
+1. Source ROS and the ePick workspace on the driver machine. Start the driver
+   and monitor-only GUI (a graphical display is required):
 
-The GUI requires a graphical display. To leave the graph and suction-level
-indicators visible while an upper-level ROS policy controls the gripper, run:
+   ```bash
+   ros2 launch epick_ros2 epick.launch.py manual:=false
+   ```
 
-```bash
-ros2 launch epick_ros2 epick.launch.py manual:=false
-```
+   Set `device:=/path/to/serial-device` or
+   `config:=/absolute/path/to/parameters.yaml` if needed. Monitor-only mode
+   disables GUI controls, not ROS service calls.
 
-In monitor-only mode the GUI disables its connection, activation, settings, and
-grip/release controls; telemetry, the live graph, and red/yellow/green suction
-indicators remain visible. The upper-level node controls the driver through its
-ROS services.
+2. Source ROS and the dvrk_data workspace on the recording machine. Use the same
+   `ROS_DOMAIN_ID` across machines and ensure ROS discovery and traffic can
+   reach each machine, including across WSL networking.
 
-To use a specific serial port or parameter file, replace the example paths:
+3. Add the ePick configuration to your existing dvrk_data recording command:
 
-```bash
-ros2 launch epick_ros2 epick.launch.py device:=/path/to/serial-device
-ros2 launch epick_ros2 epick.launch.py config:=/absolute/path/to/parameters.yaml
-```
+   ```bash
+   ros2 run dvrk_data record -c /path/to/your-record-config.json \
+     -c /path/to/dvrk_data_epick.json
+   ```
 
-## Hardware and operation
+   The file is installed at
+   `$(ros2 pkg prefix epick_ros2)/share/epick_ros2/config/dvrk_data_epick.json`
+   on the ePick machine. Copy it to the recording machine if necessary. You can
+   instead copy [dvrk_data_epick.json](epick_ros2/config/dvrk_data_epick.json)
+   beside your existing configuration and add its filename to
+   `configuration_files`. This requires a dvrk_data version supporting the
+   `dvrk_data:record@1.0.0` format.
 
-- Connect a USB-to-RS-485 adapter to the Linux system. In WSL2, forward the
-  adapter into WSL with USB/IP; a Windows COM port does not automatically map
-  to a WSL serial device.
-- To forward the adapter, find its bus ID with `usbipd list` in Windows
-  PowerShell. In **Administrator PowerShell**, bind it once:
+4. Once the recorder has discovered the topics, connect the gripper and check
+   its response and state:
 
-  ```powershell
-  usbipd bind --busid <BUSID>
-  ```
+   ```bash
+   ros2 service call /epick/connect std_srvs/srv/Trigger '{}'
+   ros2 topic echo /epick/state
+   ```
 
-  Then attach it for the current WSL session from regular PowerShell:
+   Wait for `ready` before calling `/epick/grip` or `/epick/release` with
+   `std_srvs/srv/Trigger`. Check each response and monitor state, object status,
+   and faults; an acknowledged command does not prove an object is held.
 
-  ```powershell
-  usbipd list
-  usbipd attach --wsl --busid <BUSID>
-  ```
+5. In dvrk_data, confirm the ePick topics are found and enabled, then start the
+   system recording. The session's `rosbag` contains ePick and system data
+   together; inspect it with `ros2 bag info /path/to/session/rosbag`.
 
-  In WSL, check that it is visible and note its Linux device path:
+The configuration records `/epick/state`, `/epick/commands`, `/epick/settings`,
+`/epick/connected`, `/epick/vacuum_pressure`, and `/epick/status`. State and
+command messages contain JSON with timestamps and grip settings; pressure is
+in kPa relative to ambient. dvrk_data timestamps bag messages on receipt, so
+account for network latency and clock differences when aligning data.
 
-  ```bash
-  lsusb
-  ls /dev/ttyUSB*
-  ```
+Topics are configured as `continuous`: they record after the first acquisition
+starts, including between video intervals. Set `continuous` to `false` in a
+local copy to record only during active intervals. dvrk_data uses volatile
+subscriptions, so settings and connection changes published before subscription
+are not replayed; grip settings are also present in each state sample and
+command result. Telemetry stops when disconnected: missing data is unknown,
+not evidence of a particular connection state.
 
-- Defaults are adapter `auto`, 115200 baud, 8N1, and Modbus slave ID 9. See
-  [epick.yaml](epick_ros2/config/epick.yaml) to change defaults.
-- Startup does not connect, grip, or release automatically. Connect/reconnect
-  verifies status and requests activation; activation does not start the pump.
-  If the gripper is not ready, activation resets/reasserts its activation bit, so
-  do not connect or reconnect while relying on it to hold a load. Issue Grip
-  explicitly when vacuum is needed.
-- Recordings are saved under `~/.ros/epick_data/` by default.
+Startup does not connect, grip, or release automatically. Connect/reconnect
+requests activation, which may reset the gripper; do not connect while relying
+on it to hold a load. `/epick/hold` is not an emergency stop or a guarantee of
+load retention. Support loads and monitor pressure and faults.
 
-To open only the GUI when a driver is already running:
+## Standalone operation
 
-```bash
-ros2 run epick_ros2 epick_gui
-```
+Run `ros2 launch epick_ros2 epick.launch.py` for the manual GUI, or
+`ros2 run epick_ros2 epick_gui` when the driver is already running. The GUI
+or `/epick/start_recording` and `/epick/stop_recording` services can create a
+separate recording with a ROS bag, CSVs, and graph under `~/.ros/epick_data/`
+by default. This recorder is independent of dvrk_data.
 
-## Connect a higher-level ROS system
-
-The driver owns the serial port; the higher-level ROS node uses services and
-topics instead of communicating with the gripper directly. Start the launch
-with `manual:=false` to keep the GUI as a monitor while your node controls the
-driver. This disables GUI control buttons, but does not prevent other ROS
-clients from sending commands.
-
-1. Source ROS in each terminal. On the driver machine, also source this
-   workspace's `install/setup.bash`. Use the same `ROS_DOMAIN_ID` on both
-   systems and ensure ROS 2 discovery and traffic can reach across the network
-   (including WSL networking, if applicable).
-2. Verify discovery with `ros2 service list` and `ros2 topic list`. Call
-   `/epick/connect` and check its response. Connect requests activation if
-   needed; wait for `ready` in `/epick/state` before commanding the gripper.
-3. Configure the driver through ROS parameters, then call `/epick/grip` or
-   `/epick/release`. Check each service response and monitor telemetry for
-   completion, faults, and object status. A successful response is a Modbus
-   acknowledgement, not proof that an object is held.
-
-All commands below use `std_srvs/srv/Trigger` and return `success` and `message`:
-
-| Service | Purpose |
-|---|---|
-| `/epick/connect`, `/epick/reconnect`, `/epick/disconnect` | Control the serial connection |
-| `/epick/activate`, `/epick/grip`, `/epick/release`, `/epick/hold` | Command the gripper |
-| `/epick/start_recording`, `/epick/stop_recording` | Control recording |
-
-| Topic | Type and contents |
-|---|---|
-| `/epick/state` | `std_msgs/msg/String`: JSON with `ready`, `object_status`, `fault_code`, `vacuum_percent`, `pressure_kpa`, and timestamps |
-| `/epick/connected` | `std_msgs/msg/Bool`: connection status |
-| `/epick/vacuum_pressure` | `std_msgs/msg/Float64`: pressure in kPa relative to ambient (negative during vacuum) |
-| `/epick/commands` | `std_msgs/msg/String`: JSON command results |
-| `/diagnostics` | `diagnostic_msgs/msg/DiagnosticArray`: device and driver diagnostics |
-
-`/epick/connected` uses transient-local durability; use matching QoS when a
-late-joining subscriber needs the retained status. Telemetry is published only
-while connected, so treat missing or stale samples as unknown.
-
-Example commands from a sourced ROS terminal:
-
-```bash
-ros2 service call /epick/connect std_srvs/srv/Trigger '{}'
-ros2 topic echo /epick/state
-# In another terminal, set a grip timeout and request a grip:
-ros2 param set /epick_driver grip_timeout 5.0
-ros2 service call /epick/grip std_srvs/srv/Trigger '{}'
-ros2 service call /epick/release std_srvs/srv/Trigger '{}'
-```
-
-Set interdependent parameters atomically using the driver's
-`set_parameters_atomically` service. `/epick/hold` is not an emergency stop or
-a guarantee of load retention; support loads and monitor faults and pressure.
+Other `std_srvs/srv/Trigger` services include `/epick/reconnect`,
+`/epick/disconnect`, `/epick/activate`, and `/epick/hold`. Configure the driver
+through ROS parameters; set interdependent parameters atomically using
+`set_parameters_atomically`. `/epick/connected` uses transient-local durability
+for subscribers that need its retained value.
 
 ## Tests
 

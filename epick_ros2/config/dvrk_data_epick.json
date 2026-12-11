@@ -1,0 +1,11 @@
+{
+  "type": "dvrk_data:record@1.0.0",
+  "ros_topics": [
+    {"name": "/epick/state", "continuous": true},
+    {"name": "/epick/commands", "continuous": true},
+    {"name": "/epick/settings", "continuous": true},
+    {"name": "/epick/connected", "continuous": true},
+    {"name": "/epick/vacuum_pressure", "continuous": true},
+    {"name": "/epick/status", "continuous": true}
+  ]
+}
