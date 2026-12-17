@@ -4,6 +4,7 @@ import csv
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import time
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
@@ -32,6 +33,8 @@ class Recorder:
         self._events = None
         self._vacuum = None
         self._first_stamp_ns = None
+        self._metadata = None
+        self._recording_started_monotonic_ns = None
 
     @property
     def active(self) -> bool:
@@ -42,12 +45,18 @@ class Recorder:
             raise RuntimeError("recording is already running")
         root = Path(directory).expanduser()
         root.mkdir(parents=True, exist_ok=True)
+        started_utc = datetime.now(timezone.utc)
         path = root / datetime.now(timezone.utc).strftime("epick_%Y%m%dT%H%M%S_%fZ")
         path.mkdir()
         self.path = path
+        session_metadata = {
+            **metadata,
+            "recording_started_utc": started_utc.isoformat(),
+        }
         complete = False
         try:
-            (path / "session.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+            (path / "session.json").write_text(
+                json.dumps(session_metadata, indent=2), encoding="utf-8")
             telemetry_file = (path / "telemetry.csv").open("x", newline="", encoding="utf-8")
             self._files.append(telemetry_file)
             events_file = (path / "events.csv").open("x", newline="", encoding="utf-8")
@@ -72,6 +81,8 @@ class Recorder:
             for file in self._files:
                 file.flush()
             complete = True
+            self._metadata = session_metadata
+            self._recording_started_monotonic_ns = time.monotonic_ns()
         finally:
             if not complete:
                 self.stop()
@@ -99,6 +110,10 @@ class Recorder:
 
     def stop(self) -> None:
         bag, self._bag = self._bag, None
+        stopped_utc = datetime.now(timezone.utc)
+        stopped_monotonic_ns = time.monotonic_ns()
+        metadata = self._metadata
+        started_monotonic_ns = self._recording_started_monotonic_ns
         save_graph = self._vacuum is not None
         try:
             if bag is not None:
@@ -113,6 +128,14 @@ class Recorder:
                 self._events = None
                 self._vacuum = None
                 self._first_stamp_ns = None
+                self._metadata = None
+                self._recording_started_monotonic_ns = None
+                if metadata is not None and started_monotonic_ns is not None:
+                    metadata["recording_stopped_utc"] = stopped_utc.isoformat()
+                    metadata["recording_duration_seconds"] = max(
+                        0.0, (stopped_monotonic_ns - started_monotonic_ns) / 1e9)
+                    (self.path / "session.json").write_text(
+                        json.dumps(metadata, indent=2), encoding="utf-8")
         if save_graph:
             self._save_vacuum_graph()
 

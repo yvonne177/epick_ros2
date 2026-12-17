@@ -1,4 +1,5 @@
 import csv
+from datetime import datetime
 import json
 
 from matplotlib.figure import Figure
@@ -48,6 +49,10 @@ def test_vacuum_data_and_full_session_graph(tmp_path, monkeypatch, samples):
         recorder.stop()
     assert not recorder.active
     assert imread(path / "vacuum.png").shape == (750, 1500, 4)
+    session = json.loads((path / "session.json").read_text())
+    assert datetime.fromisoformat(session["recording_started_utc"])
+    assert datetime.fromisoformat(session["recording_stopped_utc"])
+    assert session["recording_duration_seconds"] >= 0
     axes = figures[0].axes[0]
     assert axes.get_xlabel() == "Time since first sample (s)"
     assert axes.get_ylabel() == "Vacuum (%) / kPa below ambient"

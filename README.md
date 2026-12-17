@@ -25,15 +25,16 @@ through ROS services and records its topics with
 [dvrk_data](https://github.com/jhu-dvrk/dvrk_data).
 
 1. Source ROS and the ePick workspace on the driver machine. Start the driver
-   and monitor-only GUI (a graphical display is required):
+   and operator GUI (a graphical display is required):
 
    ```bash
-   ros2 launch epick_ros2 epick.launch.py manual:=false
+   ros2 launch epick_ros2 epick.launch.py
    ```
 
    Set `device:=/path/to/serial-device` or
    `config:=/absolute/path/to/parameters.yaml` if needed. Monitor-only mode
-   disables GUI controls, not ROS service calls.
+   is optional: add `manual:=false` only when an external ROS controller owns
+   gripper control. It disables GUI controls but does not disable ROS services.
 
 2. Source ROS and the dvrk_data workspace on the recording machine. Use the same
    `ROS_DOMAIN_ID` across machines and ensure ROS discovery and traffic can
@@ -94,8 +95,14 @@ load retention. Support loads and monitor pressure and faults.
 Run `ros2 launch epick_ros2 epick.launch.py` for the manual GUI, or
 `ros2 run epick_ros2 epick_gui` when the driver is already running. The GUI
 or `/epick/start_recording` and `/epick/stop_recording` services can create a
-separate recording with a ROS bag, CSVs, and graph under `~/.ros/epick_data/`
-by default. This recorder is independent of dvrk_data.
+separate recording under `~/.ros/epick_data/` by default. The folder selected
+in the GUI is the output base; each recording creates a timestamped session
+folder containing a ROS bag, `telemetry.csv`, `events.csv`, `vacuum.csv`,
+`vacuum.png`, and `session.json`. The vacuum CSV includes UTC timestamps,
+elapsed seconds, vacuum percentage, and pressure in kPa, so the complete
+telemetry curve can be recreated in spreadsheet software. Session metadata
+records the recording start, stop, and duration. This recorder is independent
+of dvrk_data.
 
 Other `std_srvs/srv/Trigger` services include `/epick/reconnect`,
 `/epick/disconnect`, `/epick/activate`, and `/epick/hold`. Configure the driver
